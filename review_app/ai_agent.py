@@ -98,6 +98,15 @@ def _notify_inspection_failure(
         logger.exception("Failed to send AI inspection failure alert email: %s", exc)
 
 
+# Virtual address space cap for ffmpeg frame extraction on Linux.
+# Debian's ffmpeg links many codec libraries and spawns internal threads;
+# 512 MB RLIMIT_AS (used for ffprobe) causes ENOMEM / pthread_create EAGAIN
+# failures on Linux even on small 480p H.264 MP4s. Pairing single-threaded
+# flags and MALLOC_ARENA_MAX=2 with a 2 GiB virtual address cap still bounds
+# decompressor bombs while giving headroom for 1080p/4K video decoding.
+VIDEO_EXTRACTION_MEMORY_LIMIT_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
+
+
 def extract_video_frames(
     video_path: Path,
     duration_seconds: float | None = None,
@@ -119,13 +128,24 @@ def extract_video_frames(
         timestamps = [0.5]
     timestamps = timestamps[:max_frames]
 
+    limiter = audio_validation.make_child_process_resource_limiter(
+        VIDEO_EXTRACTION_MEMORY_LIMIT_BYTES
+    )
+    ffmpeg_env = {**os.environ, "MALLOC_ARENA_MAX": "2"}
+
     frames: list[tuple[bytes, str]] = []
     for ts in timestamps:
         cmd = [
             "ffmpeg",
             "-v", "error",
+            "-threads", "1",
+            "-filter_threads", "1",
+            "-filter_complex_threads", "1",
             "-ss", f"{ts:.2f}",
             "-i", str(video_path),
+            "-an",
+            "-sn",
+            "-dn",
             "-frames:v", "1",
             "-vf", "scale=640:-2",
             "-q:v", "4",
@@ -139,11 +159,29 @@ def extract_video_frames(
                 capture_output=True,
                 check=True,
                 timeout=15,
-                preexec_fn=audio_validation._limit_child_process_resources,
+                env=ffmpeg_env,
+                preexec_fn=limiter,
             )
             data = proc.stdout
             if data and data.startswith(b"\xff\xd8"):
                 frames.append((data, "image/jpeg"))
+        except subprocess.CalledProcessError as exc:
+            stderr_text = ""
+            if exc.stderr:
+                stderr_text = (
+                    exc.stderr.decode("utf-8", errors="replace")
+                    if isinstance(exc.stderr, (bytes, bytearray))
+                    else str(exc.stderr)
+                ).strip()
+            if stderr_text:
+                logger.warning(
+                    "ffmpeg frame extraction failed at %.2fs: %s; stderr: %s",
+                    ts,
+                    exc,
+                    stderr_text[-500:],
+                )
+            else:
+                logger.warning("ffmpeg frame extraction failed at %.2fs: %s", ts, exc)
         except (subprocess.SubprocessError, OSError) as exc:
             logger.warning("ffmpeg frame extraction failed at %.2fs: %s", ts, exc)
 

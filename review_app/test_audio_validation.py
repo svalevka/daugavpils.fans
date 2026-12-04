@@ -129,5 +129,16 @@ class AiDetectionTest(unittest.TestCase):
         self.assertIn("AI generative music syntax marker", flags[0])
 
 
+class ResourceLimiterTest(unittest.TestCase):
+    def test_make_child_process_resource_limiter_sets_requested_limit(self):
+        custom_limit = 2 * 1024 * 1024 * 1024
+        limiter = audio_validation.make_child_process_resource_limiter(custom_limit)
+        with patch("resource.setrlimit") as mock_setrlimit:
+            limiter()
+        mock_setrlimit.assert_called_once()
+        _, bounds = mock_setrlimit.call_args[0]
+        self.assertEqual(bounds, (custom_limit, custom_limit))
+
+
 if __name__ == "__main__":
     unittest.main()

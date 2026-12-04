@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -1274,6 +1276,107 @@ class CallAiApiTest(ReviewAppTestCase):
         with mock.patch.dict("os.environ", {**base_env, "ZAI_BASE_URL": "https://api.z.ai/api/coding/paas/v4", "AI_VISION_ENABLED": "true"}, clear=True):
             cfg3 = Config.from_env()
             self.assertTrue(cfg3.ai.vision_enabled)
+
+
+class ExtractVideoFramesTest(unittest.TestCase):
+    def test_extracts_valid_jpegs_from_real_h264_mp4(self):
+        import shutil
+        import subprocess
+
+        if not shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg not available")
+
+        with tempfile.TemporaryDirectory() as td:
+            video_path = Path(td) / "sample.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-f", "lavfi",
+                    "-i", "testsrc=duration=10:size=720x480:rate=12",
+                    "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p",
+                    str(video_path),
+                ],
+                check=True,
+                capture_output=True,
+            )
+
+            frames = ai_agent.extract_video_frames(video_path, duration_seconds=10.0, max_frames=3)
+            self.assertEqual(len(frames), 3)
+            for data, mime in frames:
+                self.assertEqual(mime, "image/jpeg")
+                self.assertTrue(data.startswith(b"\xff\xd8"))
+                self.assertGreater(len(data), 100)
+
+    def test_uses_single_threaded_flags_malloc_arena_cap_and_video_memory_limit(self):
+        with tempfile.TemporaryDirectory() as td:
+            video_path = Path(td) / "clip.mp4"
+            video_path.write_bytes(b"fake-mp4")
+
+            fake_limiter = mock.MagicMock()
+            fake_proc = mock.MagicMock(stdout=b"\xff\xd8\xff\xe0fakejpeg")
+            with (
+                mock.patch("shutil.which", return_value="/usr/bin/ffmpeg"),
+                mock.patch(
+                    "audio_validation.make_child_process_resource_limiter",
+                    return_value=fake_limiter,
+                ) as mock_make_limiter,
+                mock.patch("subprocess.run", return_value=fake_proc) as mock_run,
+            ):
+                frames = ai_agent.extract_video_frames(video_path, duration_seconds=10.0, max_frames=2)
+
+            self.assertEqual(len(frames), 2)
+            mock_make_limiter.assert_called_once_with(ai_agent.VIDEO_EXTRACTION_MEMORY_LIMIT_BYTES)
+            cmd = mock_run.call_args_list[0].args[0]
+            kwargs = mock_run.call_args_list[0].kwargs
+            self.assertIn("-threads", cmd)
+            self.assertEqual(cmd[cmd.index("-threads") + 1], "1")
+            self.assertIn("-filter_threads", cmd)
+            self.assertEqual(cmd[cmd.index("-filter_threads") + 1], "1")
+            self.assertIn("-filter_complex_threads", cmd)
+            self.assertEqual(cmd[cmd.index("-filter_complex_threads") + 1], "1")
+            for flag in ("-an", "-sn", "-dn"):
+                self.assertIn(flag, cmd)
+            self.assertEqual(kwargs.get("timeout"), 15)
+            self.assertEqual(kwargs.get("preexec_fn"), fake_limiter)
+            self.assertEqual(kwargs.get("env", {}).get("MALLOC_ARENA_MAX"), "2")
+
+    def test_logs_ffmpeg_stderr_and_raises_when_extraction_fails(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as td:
+            video_path = Path(td) / "broken.mp4"
+            video_path.write_bytes(b"not-a-video")
+
+            err = subprocess.CalledProcessError(
+                returncode=234,
+                cmd=["ffmpeg"],
+                stderr=b"Error during demuxing: Cannot allocate memory",
+            )
+            with (
+                mock.patch("shutil.which", return_value="/usr/bin/ffmpeg"),
+                mock.patch("subprocess.run", side_effect=err),
+                self.assertLogs(ai_agent.logger, level="WARNING") as cm,
+            ):
+                with self.assertRaises(ValueError) as ctx:
+                    ai_agent.extract_video_frames(video_path, duration_seconds=1.0)
+
+            self.assertIn("ffmpeg failed to extract valid video frames", str(ctx.exception))
+            self.assertTrue(any("Cannot allocate memory" in line for line in cm.output))
+
+    def test_raises_when_ffmpeg_missing_or_file_empty(self):
+        with mock.patch("shutil.which", return_value=None):
+            with self.assertRaises(RuntimeError):
+                ai_agent.extract_video_frames(Path("/tmp/does-not-matter.mp4"))
+
+        with tempfile.TemporaryDirectory() as td:
+            empty_path = Path(td) / "empty.mp4"
+            empty_path.write_bytes(b"")
+            with mock.patch("shutil.which", return_value="/usr/bin/ffmpeg"):
+                with self.assertRaises(ValueError):
+                    ai_agent.extract_video_frames(empty_path)
+
 
 
 

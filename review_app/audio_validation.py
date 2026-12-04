@@ -84,17 +84,33 @@ def check_ffprobe_available() -> bool:
     return shutil.which("ffprobe") is not None
 
 
+DEFAULT_CHILD_MEMORY_LIMIT_BYTES = 512 * 1024 * 1024  # 512 MB (sufficient for ffprobe)
+
+
+def make_child_process_resource_limiter(max_bytes: int = DEFAULT_CHILD_MEMORY_LIMIT_BYTES):
+    """Returns a preexec_fn callable that caps a child process's virtual address space.
+
+    Note: RLIMIT_AS on Linux caps virtual address space (shared libs, thread stacks,
+    glibc malloc arenas), not just resident memory, whereas macOS typically rejects or
+    ignores RLIMIT_AS. Callers running heavier tools like ffmpeg should pass a limit
+    sized for Linux virtual memory alongside single-threaded flags and MALLOC_ARENA_MAX.
+    """
+    def _limit() -> None:
+        try:
+            import resource
+            if hasattr(resource, "RLIMIT_AS"):
+                resource.setrlimit(resource.RLIMIT_AS, (max_bytes, max_bytes))
+            elif hasattr(resource, "RLIMIT_DATA"):
+                resource.setrlimit(resource.RLIMIT_DATA, (max_bytes, max_bytes))
+        except Exception:
+            pass
+
+    return _limit
+
+
 def _limit_child_process_resources() -> None:
-    """Sets address space limit on child process where supported to contain decompressor bombs."""
-    try:
-        import resource
-        max_bytes = 512 * 1024 * 1024  # 512 MB
-        if hasattr(resource, "RLIMIT_AS"):
-            resource.setrlimit(resource.RLIMIT_AS, (max_bytes, max_bytes))
-        elif hasattr(resource, "RLIMIT_DATA"):
-            resource.setrlimit(resource.RLIMIT_DATA, (max_bytes, max_bytes))
-    except Exception:
-        pass
+    """Sets default 512 MB address space limit on child process to contain decompressor bombs."""
+    make_child_process_resource_limiter(DEFAULT_CHILD_MEMORY_LIMIT_BYTES)()
 
 
 def probe_audio_file(path: Path) -> dict[str, Any]:
