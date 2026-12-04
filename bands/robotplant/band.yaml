@@ -76,3 +76,13 @@ video:
   name: The Things (Live)
   bitrate: 541 kbps
   duration: PT5M18S
+- contentUrl: media/robotplant-london-2012.mp4
+  encodingFormat: video/mp4
+  identifier:
+  - '@type': PropertyValue
+    propertyID: sha256
+    value: 23b56cec697bd3a07862254489c12c0bf554794db4371ea1f09b9cba69d767f4
+  '@type': VideoObject
+  name: London 2012
+  bitrate: 737 kbps
+  duration: PT4M51S
