@@ -45,7 +45,7 @@ COPY review_app/ review_app/
 WORKDIR /app/review_app
 # Offline GeoIP database for visitor country resolution (GitHub issues #34, #91).
 # SHA-256 checksum is verified upon download to ensure asset integrity.
-ARG MMDB_SHA256=6e72827d6291f3a3b8e94679d707003f6eca43bb5aca88e88c4b50120b96abbc
+ARG MMDB_SHA256=6d0ac0a7716a1c1487b9fe4a4aeae9069bc3c19ba9bdae73999cc5342f71c50f
 RUN python3 -c "import urllib.request, hashlib, sys; \
     url = 'https://raw.githubusercontent.com/P3TERX/GeoLite.mmdb/download/GeoLite2-Country.mmdb'; \
     data = urllib.request.urlopen(url, timeout=30).read(); \
